@@ -103,12 +103,11 @@ pub fn parse_log_text(content: &str, exit_code: Option<i32>) -> ParseReport {
     let tail = if unparsed_failure {
         let mut ring = std::collections::VecDeque::with_capacity(TAIL_LINES);
         for (i, l) in content.lines().enumerate() {
-            let t = l.trim();
-            if !t.is_empty() {
+            if !l.trim().is_empty() {
                 if ring.len() == TAIL_LINES {
                     ring.pop_front();
                 }
-                ring.push_back(((i as u64) + 1, t.to_string()));
+                ring.push_back(((i as u64) + 1, l.to_string()));
             }
         }
         ring.into_iter().collect()

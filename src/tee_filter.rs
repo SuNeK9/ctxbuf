@@ -1,4 +1,5 @@
 use crate::executor::{RunProcessOptions, run_process};
+use crate::parsers::parse_log_text;
 use crate::store::{ContextModeStore, IndexContentParams};
 use chrono::Utc;
 use std::path::Path;
@@ -35,6 +36,12 @@ pub fn mask_command_output(profile: &str, raw: &str, indexed_path: &str) -> Stri
     mask_command_output_with_exit(profile, raw, indexed_path, None)
 }
 
+fn unparsed_failure_header(code: i32) -> String {
+    format!(
+        "[ctxbuf tee-filter: UNPARSED FAILURE (exit {code}) — zero recognized diagnostic lines; preserving tail so failures are never hidden.]\n"
+    )
+}
+
 /// Mask verbose command output while enforcing the zero-lie invariant: if
 /// `exit_code` is non-zero and zero diagnostic lines were matched, preserve the
 /// last non-empty lines verbatim so failing runs can never look green.
@@ -44,7 +51,13 @@ pub fn mask_command_output_with_exit(
     indexed_path: &str,
     exit_code: Option<i32>,
 ) -> String {
+    let failure = exit_code.filter(|&code| code != 0);
     if raw.len() <= TEE_PASS_THROUGH_BYTES {
+        if let Some(code) = failure
+            && parse_log_text(raw, exit_code).unparsed_failure
+        {
+            return unparsed_failure_header(code) + raw;
+        }
         return raw.to_string();
     }
 
@@ -230,20 +243,23 @@ pub fn mask_command_output_with_exit(
         }
     }
 
+    // Profile matches include progress and counters like "PASS (0) FAIL (0)".
+    // Check only the lines that will actually survive the output limit.
+    kept.truncate(120);
     let mut out = String::new();
-    let failed_unparsed = exit_code.is_some_and(|c| c != 0) && kept.is_empty();
-    if failed_unparsed {
-        let code = exit_code.unwrap_or(1);
-        out.push_str(&format!(
-            "[ctxbuf tee-filter: UNPARSED FAILURE (exit {code}) — zero recognized diagnostic lines; preserving tail so failures are never hidden.]\n"
-        ));
+    if let Some(code) = failure
+        && (kept.is_empty() || parse_log_text(&kept.join("\n"), exit_code).unparsed_failure)
+    {
+        out = unparsed_failure_header(code);
         let tail: Vec<&str> = raw
             .lines()
             .filter(|l| !l.trim().is_empty())
             .rev()
             .take(UNPARSED_FAILURE_TAIL_LINES)
             .collect();
-        for l in tail.into_iter().rev() {
+        // Preserve profile-specific context that the structured parsers missed.
+        kept.retain(|line| !tail.contains(line));
+        for l in kept.into_iter().chain(tail.into_iter().rev()) {
             out.push_str(l);
             out.push('\n');
         }
@@ -258,7 +274,7 @@ pub fn mask_command_output_with_exit(
                 "[tee-filter: collapsed {skipped_ok} passing/noise lines]\n"
             ));
         }
-        for l in kept.into_iter().take(120) {
+        for l in kept {
             out.push_str(l);
             out.push('\n');
         }
